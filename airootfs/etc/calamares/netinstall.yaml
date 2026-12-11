@@ -1,0 +1,89 @@
+# NightOS online-install choices. Read by the netinstall page; nightos-postinstall installs them when online.
+# Entries starting with "nightos:" are NightOS actions, not packages.
+- name: "Online install"
+  description: "Update to the newest packages and switch to CPU-optimized builds while installing. Needs internet."
+  expanded: true
+  selected: true
+  subgroups:
+    - name: "Update to the latest packages"
+      description: "Install today's versions instead of the ones on the ISO."
+      selected: true
+      packages: [ "nightos:update" ]
+    - name: "Optimize for my CPU (x86-64-v3)"
+      description: "Use CachyOS's packages built for modern CPUs (Intel 2013+, AMD Ryzen). About 2-3 GB download. Skipped automatically on older CPUs."
+      selected: true
+      packages: [ "nightos:optimize" ]
+
+- name: "Desktops"
+  description: "KDE Plasma is always installed. Add more desktops and pick one on the login screen."
+  expanded: true
+  selected: false
+  subgroups:
+    - name: "GNOME"
+      description: "Clean, modern desktop."
+      selected: false
+      packages: [ gnome, gnome-tweaks ]
+    - name: "Hyprland"
+      description: "Tiling Wayland compositor with animations (for advanced users)."
+      selected: false
+      packages: [ hyprland, kitty, wofi, waybar, xdg-desktop-portal-hyprland, hyprpaper ]
+    - name: "COSMIC"
+      description: "System76's new Rust desktop."
+      selected: false
+      packages: [ cosmic ]
+    - name: "Cinnamon"
+      description: "Traditional, Windows-like layout."
+      selected: false
+      packages: [ cinnamon, gnome-terminal ]
+    - name: "Xfce"
+      description: "Light and simple."
+      selected: false
+      packages: [ xfce4, xfce4-goodies ]
+
+- name: "Gaming extras"
+  description: "More tools for gaming and streaming."
+  expanded: true
+  selected: false
+  subgroups:
+    - name: "OBS Studio"
+      description: "Recording and streaming."
+      selected: false
+      packages: [ obs-studio ]
+    - name: "Discord"
+      description: "Voice and text chat."
+      selected: false
+      packages: [ discord ]
+    - name: "GOverlay"
+      description: "Graphical settings for MangoHud and vkBasalt."
+      selected: false
+      packages: [ goverlay ]
+    - name: "Prism Launcher"
+      description: "Minecraft launcher."
+      selected: false
+      packages: [ prismlauncher ]
+
+- name: "Apps"
+  description: "Everyday apps."
+  expanded: false
+  selected: false
+  subgroups:
+    - name: "LibreOffice"
+      description: "Office suite."
+      selected: false
+      packages: [ libreoffice-fresh ]
+    - name: "VLC"
+      description: "Video player."
+      selected: false
+      packages: [ vlc ]
+    - name: "GIMP"
+      description: "Image editor."
+      selected: false
+      packages: [ gimp ]
+    - name: "Thunderbird"
+      description: "Email."
+      selected: false
+      packages: [ thunderbird ]
+    - name: "Chromium"
+      description: "Second web browser."
+      selected: false
+      packages: [ chromium ]

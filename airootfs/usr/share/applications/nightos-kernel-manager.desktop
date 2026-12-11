@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=NightOS Kernel Manager
+GenericName=Kernel Manager
+Comment=Install or remove Linux kernels
+Exec=/usr/local/bin/nightos-kernel-manager
+Icon=preferences-system-linux
+Categories=System;Settings;
+Terminal=false

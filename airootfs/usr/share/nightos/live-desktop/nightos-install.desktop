@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install NightOS
+Comment=Install NightOS to this computer
+Icon=/usr/share/pixmaps/nightos.svg
+Exec=sudo -E /usr/bin/calamares
+Terminal=false
+Categories=System;

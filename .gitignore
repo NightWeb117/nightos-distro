@@ -1,0 +1,4 @@
+# Build output (ISOs) and build caches: published as GitHub release files instead
+out/
+.cache/
+*.log

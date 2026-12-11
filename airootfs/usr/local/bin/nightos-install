@@ -1,0 +1,201 @@
+#!/bin/bash
+# NightOS installer — installs NightOS to a whole disk (UEFI, GPT, Btrfs, systemd-boot).
+# WARNING: erases the selected disk completely.
+set -euo pipefail
+
+TARGET=/mnt
+PKGDIR=/usr/share/nightos/packages
+KERNEL=linux-zen
+CMDLINE="quiet loglevel=3 nowatchdog split_lock_detect=off zswap.enabled=0"
+BTRFS_OPTS="noatime,compress=zstd:1,space_cache=v2"
+
+# Files NightOS adds on top of plain Arch (copied from the live system to the new install)
+NIGHTOS_FILES=(
+    /etc/sysctl.d/99-nightos.conf
+    /etc/modules-load.d/nightos.conf
+    /etc/udev/rules.d/60-ioschedulers.rules
+    /etc/systemd/zram-generator.conf
+    /etc/systemd/system.conf.d/nightos.conf
+    /etc/systemd/journald.conf.d/nightos.conf
+    /etc/modprobe.d/nightos.conf
+    /etc/makepkg.conf.d/nightos.conf
+    /etc/sddm.conf.d/10-nightos.conf
+    /etc/pacman.d/hooks/nightos-os-release.hook
+    /usr/local/bin/nightos-branding
+)
+
+c_purple=$'\e[1;35m'; c_red=$'\e[1;31m'; c_off=$'\e[0m'
+say()  { printf '%s==>%s %s\n' "$c_purple" "$c_off" "$*"; }
+die()  { printf '%s==> ERROR:%s %s\n' "$c_red" "$c_off" "$*" >&2; exit 1; }
+pkgs() { sed 's/#.*//; s/[[:space:]]//g' "$@" | awk NF; }
+
+cleanup() { umount -R "$TARGET" 2>/dev/null || true; }
+trap 'echo; die "installation failed (see messages above). Nothing was installed to a bootable state."' ERR
+
+cat <<'EOF'
+
+    _   _ _       _     _    ___  ____
+   | \ | (_) __ _| |__ | |_ / _ \/ ___|
+   |  \| | |/ _` | '_ \| __| | | \___ \
+   | |\  | | (_| | | | | |_| |_| |___) |
+   |_| \_|_|\__, |_| |_|\__|\___/|____/
+            |___/        installer
+
+EOF
+
+[[ $EUID -eq 0 ]] || die "run as root: sudo nightos-install"
+[[ -d /sys/firmware/efi ]] || die "NightOS needs a computer booted in UEFI mode (turn off Legacy/CSM boot)."
+say "Checking internet connection..."
+curl -s --max-time 10 -o /dev/null https://archlinux.org || die "no internet. Connect with the network icon in the panel and try again."
+
+# ------------------------------------------------------------------ questions
+echo
+say "Available disks:"
+lsblk -d -e 7,11 -o NAME,SIZE,MODEL,TRAN
+echo
+read -rp "Disk to install NightOS on (e.g. nvme0n1 or sda): " disk
+disk="/dev/${disk#/dev/}"
+[[ -b $disk ]] || die "$disk is not a disk"
+if lsblk -no MOUNTPOINTS "$disk" | grep -q '/run/archiso'; then
+    die "$disk is the USB stick you booted from"
+fi
+
+read -rp "Computer name [nightos]: " hostname
+hostname=${hostname:-nightos}
+[[ $hostname =~ ^[a-zA-Z0-9-]{1,63}$ ]] || die "invalid computer name"
+
+read -rp "Username: " username
+[[ $username =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "username must be lowercase letters, numbers, - or _"
+
+while true; do
+    read -rsp "Password for $username: " password; echo
+    read -rsp "Repeat password: " password2; echo
+    [[ -n $password && $password == "$password2" ]] && break
+    echo "Passwords are empty or don't match, try again."
+done
+
+guess_tz=$(curl -s --max-time 5 https://ipapi.co/timezone || true)
+[[ -f /usr/share/zoneinfo/$guess_tz ]] || guess_tz=UTC
+read -rp "Time zone [$guess_tz]: " timezone
+timezone=${timezone:-$guess_tz}
+[[ -f /usr/share/zoneinfo/$timezone ]] || die "unknown time zone $timezone (example: America/New_York)"
+
+nvidia=no
+if grep -qs 0x10de /sys/bus/pci/devices/*/vendor; then nvidia=yes; fi
+
+echo
+say "Summary"
+echo "  Disk:      $disk  (EVERYTHING ON IT WILL BE ERASED)"
+echo "  Name:      $hostname"
+echo "  User:      $username (admin)"
+echo "  Time zone: $timezone"
+echo "  NVIDIA:    $nvidia"
+echo
+read -rp "Type ERASE to continue: " confirm
+[[ $confirm == ERASE ]] || die "cancelled, nothing was changed"
+
+# ------------------------------------------------------------------ disk
+say "Partitioning $disk"
+cleanup
+swapoff -a || true
+wipefs -af "$disk"
+sgdisk --zap-all "$disk"
+sgdisk -n1:0:+1G -t1:ef00 -c1:EFI -n2:0:0 -t2:8304 -c2:NightOS "$disk"
+partprobe "$disk"; udevadm settle
+
+if [[ $disk =~ [0-9]$ ]]; then p="${disk}p"; else p="$disk"; fi
+esp="${p}1"; root="${p}2"
+
+mkfs.fat -F32 -n EFI "$esp"
+mkfs.btrfs -f -L NightOS "$root"
+
+mount "$root" "$TARGET"
+for sv in @ @home @log @pkg @snapshots; do btrfs subvolume create "$TARGET/$sv"; done
+umount "$TARGET"
+mount -o "$BTRFS_OPTS,subvol=@" "$root" "$TARGET"
+mkdir -p "$TARGET"/{boot,home,var/log,var/cache/pacman/pkg,.snapshots}
+mount -o "$BTRFS_OPTS,subvol=@home" "$root" "$TARGET/home"
+mount -o "$BTRFS_OPTS,subvol=@log" "$root" "$TARGET/var/log"
+mount -o "$BTRFS_OPTS,subvol=@pkg" "$root" "$TARGET/var/cache/pacman/pkg"
+mount -o "$BTRFS_OPTS,subvol=@snapshots" "$root" "$TARGET/.snapshots"
+mount -o fmask=0077,dmask=0077 "$esp" "$TARGET/boot"
+
+# ------------------------------------------------------------------ packages
+say "Installing NightOS packages (this downloads a few GB)"
+mapfile -t packages < <(pkgs "$PKGDIR/desktop.txt")
+[[ $nvidia == yes ]] && mapfile -t -O "${#packages[@]}" packages < <(pkgs "$PKGDIR/nvidia.txt")
+
+# NightOS files first, so the branding hook and configs are in place while packages install
+for f in "${NIGHTOS_FILES[@]}"; do
+    install -Dm"$(stat -c %a "$f")" "$f" "$TARGET$f"
+done
+echo "KEYMAP=us" > "$TARGET/etc/vconsole.conf"
+
+pacstrap -K -P "$TARGET" "${packages[@]}"
+cp /etc/pacman.conf "$TARGET/etc/pacman.conf"
+# NightOS desktop defaults (dark theme, no file indexing, MangoHud config) for new users
+cp -a /etc/skel/.config "$TARGET/etc/skel/"
+genfstab -U "$TARGET" >> "$TARGET/etc/fstab"
+
+# ------------------------------------------------------------------ configure
+say "Configuring the system"
+root_uuid=$(blkid -s UUID -o value "$root")
+
+arch-chroot "$TARGET" /bin/bash -e <<CHROOT
+ln -sf /usr/share/zoneinfo/$timezone /etc/localtime
+hwclock --systohc
+sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
+locale-gen
+echo "LANG=en_US.UTF-8" > /etc/locale.conf
+echo "$hostname" > /etc/hostname
+cat > /etc/hosts <<EOF
+127.0.0.1 localhost
+::1       localhost
+127.0.1.1 $hostname.localdomain $hostname
+EOF
+
+/usr/local/bin/nightos-branding
+
+useradd -m -G wheel -s /bin/bash "$username"
+echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-wheel
+chmod 440 /etc/sudoers.d/10-wheel
+
+systemctl enable sddm.service NetworkManager.service bluetooth.service \
+    systemd-timesyncd.service fstrim.timer systemd-boot-update.service
+
+bootctl install
+cat > /boot/loader/loader.conf <<EOF
+default nightos.conf
+timeout 2
+console-mode max
+editor no
+EOF
+cat > /boot/loader/entries/nightos.conf <<EOF
+title   NightOS
+linux   /vmlinuz-$KERNEL
+initrd  /initramfs-$KERNEL.img
+options root=UUID=$root_uuid rootflags=subvol=@ rw $CMDLINE
+EOF
+cat > /boot/loader/entries/nightos-fallback.conf <<EOF
+title   NightOS (safe mode)
+linux   /vmlinuz-$KERNEL
+initrd  /initramfs-$KERNEL-fallback.img
+options root=UUID=$root_uuid rootflags=subvol=@ rw nomodeset
+EOF
+
+mkinitcpio -P
+CHROOT
+
+# Fallback image is optional in newer mkinitcpio presets; drop the entry if it wasn't built
+[[ -f $TARGET/boot/initramfs-$KERNEL-fallback.img ]] || \
+    sed -i "s#initramfs-$KERNEL-fallback.img#initramfs-$KERNEL.img#" "$TARGET/boot/loader/entries/nightos-fallback.conf"
+
+# Password via stdin so it never shows up in a process list
+printf '%s:%s\n' "$username" "$password" | arch-chroot "$TARGET" chpasswd
+unset password password2
+
+trap - ERR
+sync
+cleanup
+echo
+say "NightOS is installed! Remove the USB stick and reboot."

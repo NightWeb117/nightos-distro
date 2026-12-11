@@ -1,0 +1,37 @@
+---
+componentName:  nightos
+welcomeStyleCalamares:   true
+welcomeExpandingLogo:   true
+windowExpanding:    normal
+windowSize: 1024px,660px
+windowPlacement: center
+sidebar: widget
+navigation: widget
+
+strings:
+    productName:         NightOS
+    shortProductName:    NightOS
+    version:             rolling
+    shortVersion:        rolling
+    versionedName:       NightOS
+    shortVersionedName:  NightOS
+    bootloaderEntryName: NightOS
+    productUrl:          https://archlinux.org/
+    supportUrl:          https://wiki.archlinux.org/
+    knownIssuesUrl:      https://wiki.archlinux.org/
+    releaseNotesUrl:     https://archlinux.org/news/
+    donateUrl:           https://archlinux.org/donate/
+
+images:
+    productIcon:         "logo.svg"
+    productLogo:         "logo.svg"
+    productWelcome:      "logo.svg"
+
+style:
+   SidebarBackground:        "#14101f"
+   SidebarText:              "#e6d9ff"
+   SidebarTextCurrent:       "#ffffff"
+   SidebarBackgroundCurrent: "#7a4cff"
+
+slideshow:               "show.qml"
+slideshowAPI: 2

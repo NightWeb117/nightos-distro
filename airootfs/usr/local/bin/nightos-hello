@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""NightOS Hello: the first-boot welcome app (updates, CPU optimization, drivers, kernels, snapshots, gaming)."""
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QProcess, QSize
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (QApplication, QCheckBox, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
+                               QPushButton, QVBoxLayout, QWidget)
+
+LOGO = "/usr/share/pixmaps/nightos.svg"
+CONF = Path.home() / ".config" / "nightos" / "hello.conf"
+LIVE = Path("/run/archiso").exists()
+PROTON_TOOL = "proton-cachyos-slr"
+
+
+def run_in_terminal(title, command):
+    """Run a shell command in Konsole so the user sees what happens (and can type their password for sudo)."""
+    script = f"echo -e '\\e[1;35m:: {title}\\e[0m'; {command}; echo; read -rp 'Done. Press Enter to close this window.'"
+    QProcess.startDetached("konsole", ["-p", f"tabtitle={title}", "-e", "bash", "-c", script])
+
+
+def sh(cmd):
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception:
+        return ""
+
+
+# ---------------------------------------------------------------- Steam: Proton-CachyOS as default
+def vdf_parse(text):
+    tokens = re.findall(r'"((?:[^"\\]|\\.)*)"|([{}])', text)
+    def block(i):
+        d = {}
+        while i < len(tokens):
+            s, brace = tokens[i]
+            if brace == "}":
+                return d, i + 1
+            key = s
+            s2, brace2 = tokens[i + 1]
+            if brace2 == "{":
+                d[key], i = block(i + 2)
+            else:
+                d[key] = s2
+                i += 2
+        return d, i
+    return block(0)[0]
+
+
+def vdf_dump(d, indent=0):
+    out = []
+    tab = "\t" * indent
+    for k, v in d.items():
+        if isinstance(v, dict):
+            out.append(f'{tab}"{k}"\n{tab}{{\n{vdf_dump(v, indent + 1)}{tab}}}\n')
+        else:
+            out.append(f'{tab}"{k}"\t\t"{v}"\n')
+    return "".join(out)
+
+
+def set_proton_default(parent):
+    if sh("pgrep -x steam"):
+        QMessageBox.warning(parent, "Close Steam first", "Steam is running. Quit Steam completely (Steam menu → Exit), then try again.")
+        return
+    candidates = [Path.home() / ".local/share/Steam/config/config.vdf", Path.home() / ".steam/steam/config/config.vdf"]
+    cfg = next((p for p in candidates if p.exists()), None)
+    if cfg is None:
+        QMessageBox.information(parent, "Start Steam once", "Steam hasn't been set up yet. Open Steam, log in, quit it, then come back here.")
+        return
+    data = vdf_parse(cfg.read_text(errors="replace"))
+    steam = (data.setdefault("InstallConfigStore", {}).setdefault("Software", {})
+             .setdefault("Valve", {}).setdefault("Steam", {}))
+    steam.setdefault("CompatToolMapping", {})["0"] = {"name": PROTON_TOOL, "config": "", "priority": "75"}
+    shutil.copy2(cfg, cfg.with_suffix(".vdf.nightos-bak"))
+    cfg.write_text(vdf_dump(data))
+    QMessageBox.information(parent, "Done", "Proton-CachyOS is now Steam's default for all Windows games.\n"
+                            "(Per-game choices you made yourself still win.)")
+
+
+# ---------------------------------------------------------------- window
+class Hello(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Welcome to NightOS")
+        self.setWindowIcon(QIcon(LOGO))
+        self.setMinimumWidth(760)
+        root = QVBoxLayout(self)
+
+        head = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(QIcon(LOGO).pixmap(QSize(72, 72)))
+        head.addWidget(logo)
+        title = QLabel("<h1 style='margin:0'>Welcome to NightOS</h1>"
+                       "<span style='color:#b9a6ff'>Fast, gaming-first Arch Linux with KDE Plasma</span>")
+        head.addWidget(title, 1)
+        root.addLayout(head)
+
+        status = []
+        cpu = sh("nightos-optimize --check")
+        if "not supported" not in cpu:
+            status.append("Packages: <b>CPU-optimized (x86-64-v3)</b>" if "enabled" in cpu else
+                          "Packages: generic — <b>Optimize for my CPU</b> makes them faster")
+        status.append(f"Kernel: <b>{os.uname().release}</b>")
+        if Path("/sys/kernel/sched_ext/state").exists():
+            status.append(f"sched_ext: {sh('cat /sys/kernel/sched_ext/state')}")
+        info = QLabel(" · ".join(status))
+        info.setWordWrap(True)
+        root.addWidget(info)
+
+        grid = QGridLayout()
+        buttons = []
+        if LIVE:
+            buttons.append(("Install NightOS", "system-software-install",
+                            "Install NightOS to this computer's disk", lambda: QProcess.startDetached("sudo", ["-E", "/usr/bin/calamares"])))
+        buttons += [
+            ("Update system", "system-software-update", "Download and install all updates",
+             lambda: run_in_terminal("Update system", "sudo pacman -Syu")),
+            ("Optimize for my CPU", "cpu", "Switch to packages built for modern CPUs (x86-64-v3, faster)",
+             lambda: run_in_terminal("Optimize for my CPU", "sudo nightos-optimize")),
+            ("Hardware setup", "preferences-desktop-display", "Detect GPUs and VMs, install the right drivers",
+             lambda: run_in_terminal("Hardware setup", "nightos-hwdetect && read -rp 'Apply these changes? [Enter = yes, Ctrl+C = no] ' && sudo nightos-hwdetect --apply")),
+            ("Fastest mirrors", "network-server", "Find the fastest download servers near you",
+             lambda: run_in_terminal("Fastest mirrors", "sudo nightos-rate-mirrors")),
+            ("Kernel manager", "preferences-system-linux", "Install or remove kernels",
+             lambda: QProcess.startDetached("nightos-kernel-manager", [])),
+            ("Snapshots", "document-revert", "Browse and restore system snapshots (Btrfs Assistant)",
+             lambda: QProcess.startDetached("btrfs-assistant-launcher", [])),
+            ("Proton-CachyOS default", "steam", "Make Proton-CachyOS Steam's default for Windows games",
+             lambda: set_proton_default(self)),
+            ("Gaming tools", "applications-games", "Install extra gaming apps (Heroic, ProtonUp-Qt, OBS, Discord)",
+             lambda: run_in_terminal("Gaming tools", "sudo pacman -S --needed obs-studio discord goverlay; "
+                                     "flatpak install -y flathub com.heroicgameslauncher.hgl net.davidotek.pupgui2")),
+        ]
+        for i, (label, icon, tip, action) in enumerate(buttons):
+            b = QPushButton(QIcon.fromTheme(icon), "  " + label)
+            b.setIconSize(QSize(28, 28))
+            b.setMinimumHeight(54)
+            b.setToolTip(tip)
+            b.clicked.connect(action)
+            grid.addWidget(b, i // 3, i % 3)
+        root.addLayout(grid)
+
+        tips = QLabel("<b>Tips:</b> after a bad update, pick an older snapshot under <i>Snapshots</i> in the boot menu. "
+                      "Games: right-click a game in Steam → Properties → Compatibility to choose a Proton version. "
+                      "Press <b>Shift+F12</b> in a game for the MangoHud overlay.")
+        tips.setWordWrap(True)
+        root.addWidget(tips)
+
+        bottom = QHBoxLayout()
+        self.autostart = QCheckBox("Show this window at startup")
+        self.autostart.setChecked(self.show_at_startup())
+        self.autostart.toggled.connect(self.save_autostart)
+        bottom.addWidget(self.autostart)
+        bottom.addStretch(1)
+        close = QPushButton("Close")
+        close.clicked.connect(self.close)
+        bottom.addWidget(close)
+        root.addLayout(bottom)
+
+    @staticmethod
+    def show_at_startup():
+        return not (CONF.exists() and "show_at_startup=false" in CONF.read_text())
+
+    @staticmethod
+    def save_autostart(on):
+        CONF.parent.mkdir(parents=True, exist_ok=True)
+        CONF.write_text(f"show_at_startup={'true' if on else 'false'}\n")
+
+
+def main():
+    if "--autostart" in sys.argv and not Hello.show_at_startup():
+        return
+    app = QApplication(sys.argv)
+    app.setDesktopFileName("nightos-hello")
+    w = Hello()
+    w.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

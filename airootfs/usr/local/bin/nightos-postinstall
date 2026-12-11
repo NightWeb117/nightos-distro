@@ -1,0 +1,221 @@
+#!/bin/bash
+# Run by Calamares inside the newly installed system (chroot), after the live system was copied over.
+# Turns the copied live system into a normal installed NightOS.
+set -euo pipefail
+KERNEL=linux-nightos
+CMDLINE="quiet loglevel=3 nowatchdog split_lock_detect=off zswap.enabled=0"
+SEL=/var/lib/nightos/install-selection
+PKGCACHE=/usr/share/nightos/pkgs
+log() { echo "nightos-postinstall: $*"; }
+online() { curl -fsI --max-time 8 https://archlinux.org >/dev/null 2>&1; }
+selected() { grep -qx "$1" "$SEL" 2>/dev/null; }
+
+# ------------------------------------------------------------------ 1. remove live-ISO-only files
+# (resolv.conf: the installer put working DNS there for the online steps; it's re-linked to systemd-resolved later)
+KEEP='^/etc/(passwd|shadow|group|gshadow|hostname|locale\.conf|localtime|resolv\.conf|mkinitcpio\.d/.*)$'
+if [[ -f /usr/share/nightos/releng-files.txt ]]; then
+    grep -vE "$KEEP" /usr/share/nightos/releng-files.txt | while read -r f; do
+        rm -f -- "$f"
+    done
+fi
+rm -rf /etc/sudoers.d/nightos-live \
+       /etc/sddm.conf.d/00-nightos-live-autologin.conf \
+       /etc/systemd/system/nightos-live-setup.service \
+       /etc/systemd/system/multi-user.target.wants/nightos-live-setup.service \
+       /usr/local/bin/nightos-live-setup \
+       /usr/share/nightos/live-desktop \
+       /usr/local/bin/nightos-install \
+       /etc/calamares /usr/share/calamares/branding/nightos /usr/lib/calamares/modules/nightosselection \
+       /etc/mkinitcpio.conf.d/archiso.conf
+# A preset for a kernel that isn't installed would make mkinitcpio -P fail
+for preset in /etc/mkinitcpio.d/*.preset; do
+    pacman -Q "$(basename "$preset" .preset)" >/dev/null 2>&1 || rm -f "$preset"
+done
+find /etc -name '*.pacnew' -delete
+# Drop now-dangling service symlinks left behind by releng
+find /etc/systemd/system -xtype l -delete
+
+# ------------------------------------------------------------------ 2. accounts
+# The live system's root account has no password -> lock it (users get sudo via wheel)
+passwd -l root >/dev/null
+
+# ------------------------------------------------------------------ 3. fresh pacman keyring (the live one lived in RAM)
+rm -rf /etc/pacman.d/gnupg
+pacman-key --init
+pacman-key --populate archlinux cachyos
+
+# ------------------------------------------------------------------ 4. installer-only packages
+pacman -Rns --noconfirm calamares ckbcomp >/dev/null || true
+
+# ------------------------------------------------------------------ 5. hardware: GPU drivers + VM guest tools
+/usr/local/bin/nightos-hwdetect --apply --yes || log "hardware detection had problems (see above)"
+
+# ------------------------------------------------------------------ 6. online install (choices from the Software page)
+mapfile -t extras < <(grep -v -e '^nightos:' -e '^$' "$SEL" 2>/dev/null || true)
+if online; then
+    log "online: ranking mirrors"
+    /usr/local/bin/nightos-rate-mirrors || true
+    pacman -Sy
+    if selected nightos:optimize; then
+        log "online: switching to CPU-optimized packages (includes a full update)"
+        /usr/local/bin/nightos-optimize --yes || log "CPU optimization failed; you can retry from NightOS Hello"
+    fi
+    if selected nightos:update && ! selected nightos:optimize; then
+        log "online: updating to the latest packages"
+        pacman -Su --noconfirm || log "update failed; run 'sudo pacman -Syu' after installing"
+    fi
+    if ((${#extras[@]})); then
+        log "online: installing ${extras[*]}"
+        pacman -S --needed --noconfirm "${extras[@]}" || log "some extra software failed to install"
+    fi
+else
+    log "offline: installing the system from the ISO as-is"
+    ((${#extras[@]})) && log "offline: skipped ${extras[*]} (install them later with pacman or Discover)"
+fi
+
+# ------------------------------------------------------------------ 7. root filesystem info
+root_src=$(findmnt --fstab -no SOURCE /)
+root_fs=$(findmnt --fstab -no FSTYPE /)
+root_opts=""
+if [[ $root_fs == btrfs ]]; then
+    subvol=$(findmnt --fstab -no OPTIONS / | tr ',' '\n' | sed -n 's/^subvol=//p')
+    [[ -n $subvol ]] && root_opts="rootflags=subvol=$subvol"
+fi
+case $root_src in
+    UUID=*) root_arg="root=$root_src" ;;
+    *)      root_arg="root=UUID=$(blkid -s UUID -o value "$root_src")" ;;
+esac
+
+# ------------------------------------------------------------------ 8. Limine boot tools + snapshots
+# limine-mkinitcpio-hook: boot entries for every installed kernel, kept up to date automatically
+# limine-snapper-sync:   every snapper snapshot becomes a "Snapshots" boot menu entry (roll back a bad update)
+# (snap-pac, which snapshots every pacman transaction, is added at the very end so setup itself makes no snapshots)
+TOOLS=(limine-mkinitcpio-hook limine-snapper-sync)
+if ! { online && pacman -S --needed --noconfirm "${TOOLS[@]}"; }; then
+    pacman -U --needed --noconfirm "$PKGCACHE"/limine-*.pkg.tar.zst || log "couldn't install Limine tools"
+fi
+
+snapshots=0
+if [[ $root_fs == btrfs ]] && mountpoint -q /.snapshots && pacman -Q snapper >/dev/null 2>&1; then
+    install -d /etc/snapper/configs /etc/conf.d
+    cp /usr/share/snapper/config-templates/default /etc/snapper/configs/root
+    sed -i -e 's/^SUBVOLUME=.*/SUBVOLUME="\/"/' \
+           -e 's/^ALLOW_GROUPS=.*/ALLOW_GROUPS="wheel"/' \
+           -e 's/^TIMELINE_CREATE=.*/TIMELINE_CREATE="no"/' \
+           -e 's/^NUMBER_LIMIT=.*/NUMBER_LIMIT="10"/' \
+           -e 's/^NUMBER_LIMIT_IMPORTANT=.*/NUMBER_LIMIT_IMPORTANT="5"/' /etc/snapper/configs/root
+    echo 'SNAPPER_CONFIGS="root"' > /etc/conf.d/snapper
+    chmod 750 /.snapshots
+    snapshots=1
+fi
+if [[ -f /etc/limine-snapper-sync.conf ]]; then
+    cat >> /etc/limine-snapper-sync.conf <<EOF
+
+### NightOS
+TARGET_OS_NAME="NightOS"
+ESP_PATH="/boot"
+ROOT_SUBVOLUME_PATH="/@"
+ROOT_SNAPSHOTS_PATH="/@snapshots"
+MAX_SNAPSHOT_ENTRIES=8
+EOF
+fi
+
+# ------------------------------------------------------------------ 9. services
+systemctl enable NetworkManager.service bluetooth.service sddm.service systemd-resolved.service \
+    systemd-timesyncd.service fstrim.timer ananicy-cpp.service
+[[ -e /var/lib/nightos/mirrors-ranked ]] || systemctl enable nightos-firstboot.service
+(( snapshots )) && systemctl enable snapper-cleanup.timer limine-snapper-sync.service || true
+# systemd-resolved: /etc/resolv.conf points at its stub, so DNS needs it running
+ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+systemctl set-default graphical.target
+[[ -f /etc/vconsole.conf ]] || echo "KEYMAP=us" > /etc/vconsole.conf
+
+# ------------------------------------------------------------------ 10. initramfs + boot loader
+# Snapshot entries boot read-only snapshots with a temporary writable overlay
+if [[ $root_fs == btrfs ]] && [[ -e /usr/lib/initcpio/install/sd-btrfs-overlayfs ]]; then
+    (
+        source /etc/mkinitcpio.conf
+        hooks=()
+        for h in "${HOOKS[@]}"; do
+            hooks+=("$h")
+            if [[ $h == filesystems ]]; then
+                [[ " ${HOOKS[*]} " == *" systemd "* ]] && hooks+=(sd-btrfs-overlayfs) || hooks+=(btrfs-overlayfs)
+            fi
+        done
+        echo "HOOKS=(${hooks[*]})" > /etc/mkinitcpio.conf.d/nightos.conf
+    )
+fi
+
+limine_ok=0
+if command -v limine-update >/dev/null; then
+    cat > /etc/default/limine <<EOF
+### NightOS boot settings (read by limine-update / limine-entry-tool)
+ESP_PATH="/boot"
+TARGET_OS_NAME="NightOS"
+KERNEL_CMDLINE[default]="$root_arg $root_opts rw $CMDLINE"
+KERNEL_CMDLINE[fallback]="$root_arg $root_opts rw nomodeset"
+ENABLE_LIMINE_FALLBACK=yes
+BOOT_ORDER="*, *fallback, Snapshots"
+MAX_SNAPSHOT_ENTRIES=8
+EOF
+    # Entry 1 is the "NightOS" folder, entry 2 the first kernel inside it: boot that after the timeout
+    cat > /boot/limine.conf <<EOF
+timeout: 3
+default_entry: 2
+remember_last_entry: yes
+interface_branding: NightOS
+EOF
+    limine-install || log "limine-install couldn't register a UEFI boot entry; using the fallback path"
+    limine-install --fallback || true
+    if limine-update && grep -q "$KERNEL" /boot/limine.conf; then
+        limine_ok=1
+        rm -f /boot/vmlinuz-* /boot/initramfs-*.img     # Limine keeps its own copies under /boot/<machine-id>/
+        log "Limine installed"
+    else
+        log "Limine setup failed, falling back to systemd-boot"
+    fi
+fi
+
+if (( ! limine_ok )); then
+    mkinitcpio -P
+    bootctl install --esp-path=/boot || bootctl install --esp-path=/boot --no-variables
+    mkdir -p /boot/loader/entries
+    printf 'default nightos.conf\ntimeout 2\nconsole-mode max\neditor no\n' > /boot/loader/loader.conf
+    cat > /boot/loader/entries/nightos.conf <<EOF
+title   NightOS
+linux   /vmlinuz-$KERNEL
+initrd  /initramfs-$KERNEL.img
+options $root_arg $root_opts rw $CMDLINE
+EOF
+    fallback_img=initramfs-$KERNEL-fallback.img
+    [[ -f /boot/$fallback_img ]] || fallback_img=initramfs-$KERNEL.img
+    cat > /boot/loader/entries/nightos-safe.conf <<EOF
+title   NightOS (safe graphics)
+linux   /vmlinuz-$KERNEL
+initrd  /$fallback_img
+options $root_arg $root_opts rw nomodeset
+EOF
+    systemctl enable systemd-boot-update.service
+fi
+
+# ------------------------------------------------------------------ 11. first snapshot + snapshot-on-update
+if (( snapshots )); then
+    pacman -U --needed --noconfirm "$PKGCACHE"/snap-pac-*.pkg.tar.zst >/dev/null 2>&1 ||
+        { online && pacman -S --needed --noconfirm snap-pac; } || log "couldn't install snap-pac"
+    snapper --no-dbus -c root create -t single -c important -d "NightOS fresh install" || log "couldn't create first snapshot"
+    (( limine_ok )) && { limine-snapper-sync >/dev/null 2>&1 || log "snapshot boot entries will appear after the first reboot"; }
+fi
+
+# NightOS Hello replaces KDE's first-login Welcome Center (KDE's "what's new" page still shows after Plasma upgrades)
+plasma_ver=$(pacman -Q plasma-workspace 2>/dev/null | awk '{print $2}' | cut -d- -f1)
+if [[ -n $plasma_ver ]]; then
+    for home in /home/*/; do
+        u=$(stat -c %U "$home")
+        install -d -o "$u" -g "$u" "$home/.config"
+        [[ -e $home/.config/plasma-welcomerc ]] ||
+            install -m 644 -o "$u" -g "$u" /dev/stdin "$home/.config/plasma-welcomerc" <<<"[General]"$'\n'"LastSeenVersion=$plasma_ver"
+    done
+fi
+
+rm -rf "$PKGCACHE" "$SEL"
+log "done"

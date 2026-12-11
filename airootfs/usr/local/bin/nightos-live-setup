@@ -1,0 +1,14 @@
+#!/bin/bash
+# Live ISO only: creates the passwordless "night" user that SDDM logs in automatically.
+set -e
+if ! id night >/dev/null 2>&1; then
+    useradd -m -G wheel -s /bin/bash -c "NightOS Live" night
+fi
+passwd -d night >/dev/null
+install -d -o night -g night /home/night/Desktop
+install -m 755 -o night -g night /usr/share/nightos/live-desktop/nightos-install.desktop /home/night/Desktop/
+# NightOS Hello (with its Install button) replaces KDE's first-login Welcome Center
+plasma_ver=$(pacman -Q plasma-workspace | awk '{print $2}' | cut -d- -f1)
+install -d -o night -g night /home/night/.config
+printf '[General]\nLastSeenVersion=%s\n' "$plasma_ver" > /home/night/.config/plasma-welcomerc
+chown night:night /home/night/.config/plasma-welcomerc

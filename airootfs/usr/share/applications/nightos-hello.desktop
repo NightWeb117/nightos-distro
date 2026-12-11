@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=NightOS Hello
+GenericName=Welcome
+Comment=Updates, CPU optimization, drivers, kernels, snapshots and gaming setup
+Exec=/usr/local/bin/nightos-hello
+Icon=/usr/share/pixmaps/nightos.svg
+Categories=System;Settings;
+Terminal=false

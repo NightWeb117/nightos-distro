@@ -1,0 +1,14 @@
+[Unit]
+Description=NightOS first boot: rank download mirrors
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=!/var/lib/nightos/mirrors-ranked
+
+[Service]
+# Type=exec so the desktop doesn't wait for this
+Type=exec
+ExecStart=/usr/local/bin/nightos-rate-mirrors --firstboot
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

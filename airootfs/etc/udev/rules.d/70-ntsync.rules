@@ -1,0 +1,2 @@
+# Let Wine/Proton (running as your user) open /dev/ntsync
+KERNEL=="ntsync", MODE="0666"

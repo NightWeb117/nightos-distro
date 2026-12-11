@@ -1,0 +1,15 @@
+#!/bin/bash
+# Writes NightOS identity to /etc/os-release (overrides Arch's /usr/lib/os-release).
+# Run by a pacman hook whenever the "filesystem" package updates os-release.
+rm -f /etc/os-release
+cat > /etc/os-release <<'EOF'
+NAME="NightOS"
+PRETTY_NAME="NightOS"
+ID=nightos
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;150;90;255"
+HOME_URL="https://archlinux.org/"
+DOCUMENTATION_URL="https://wiki.archlinux.org/"
+LOGO=archlinux-logo
+EOF

@@ -1,0 +1,95 @@
+#!/bin/bash
+# NightOS hardware detection: picks the right GPU drivers and virtual-machine tools for this PC.
+#   nightos-hwdetect            show what was found and what NightOS would do
+#   nightos-hwdetect --apply    do it (installs from the internet when online, otherwise only removes)
+#   nightos-hwdetect --apply --yes   no questions (used by the installer)
+set -uo pipefail
+APPLY=0; YES=()
+for a in "$@"; do case $a in --apply) APPLY=1 ;; --yes) YES=(--noconfirm) ;; esac; done
+log() { echo "nightos-hwdetect: $*"; }
+installed() { pacman -Q "$1" >/dev/null 2>&1; }
+online() { curl -fsI --max-time 6 https://archlinux.org >/dev/null 2>&1; }
+
+# ------------------------------------------------------------------ detect
+nvidia_ids=(); has_amd=0; has_intel=0
+for dev in /sys/bus/pci/devices/*; do
+    class=$(<"$dev/class"); [[ $class == 0x03* ]] || continue        # display controllers only
+    vendor=$(<"$dev/vendor"); device=$(<"$dev/device")
+    case $vendor in
+        0x10de) nvidia_ids+=("$device") ;;
+        0x1002) has_amd=1 ;;
+        0x8086) has_intel=1 ;;
+    esac
+done
+virt=$(systemd-detect-virt 2>/dev/null || echo none)
+
+# NVIDIA generation: Turing (GTX 16xx / RTX 20xx) and newer start at device id 0x1e00 and use the open driver.
+# Older cards (Maxwell, Pascal, Volta) need the legacy 580xx driver.
+nvidia_kind=none
+for id in "${nvidia_ids[@]}"; do
+    if (( id >= 0x1e00 )); then nvidia_kind=open; else [[ $nvidia_kind == open ]] || nvidia_kind=legacy; fi
+done
+hybrid=0; [[ $nvidia_kind != none ]] && (( has_amd || has_intel )) && hybrid=1
+
+log "GPUs: nvidia=$nvidia_kind amd=$has_amd intel=$has_intel hybrid=$hybrid; virtualization=$virt"
+
+# ------------------------------------------------------------------ plan
+add=(); remove=(); services=()
+NV_OPEN=(nvidia-open-dkms nvidia-utils lib32-nvidia-utils nvidia-settings)
+NV_LEGACY=(nvidia-580xx-dkms nvidia-580xx-utils lib32-nvidia-580xx-utils nvidia-580xx-settings)
+case $nvidia_kind in
+    open)   add+=("${NV_OPEN[@]}") ;;
+    legacy) remove+=("${NV_OPEN[@]}"); add+=("${NV_LEGACY[@]}") ;;
+    none)   remove+=("${NV_OPEN[@]}" nvidia-prime) ;;
+esac
+(( hybrid )) && add+=(nvidia-prime) || { [[ $nvidia_kind != none ]] && remove+=(nvidia-prime); }
+(( has_amd ))   || remove+=(vulkan-radeon lib32-vulkan-radeon)
+(( has_intel )) || remove+=(vulkan-intel lib32-vulkan-intel intel-media-driver)
+# In a VM without a passed-through GPU the guest uses mesa's generic drivers; keep radeon/intel out of it.
+
+VM_PKGS=(virtualbox-guest-utils virtualbox-guest-utils-nox open-vm-tools qemu-guest-agent hyperv)
+case $virt in
+    oracle)            add+=(virtualbox-guest-utils); services+=(vboxservice.service) ;;
+    kvm|qemu)          add+=(qemu-guest-agent spice-vdagent); services+=(qemu-guest-agent.service) ;;
+    vmware)            add+=(open-vm-tools); services+=(vmtoolsd.service vmware-vmblock-fuse.service) ;;
+    microsoft)         add+=(hyperv); services+=(hv_kvp_daemon.service hv_vss_daemon.service) ;;
+esac
+for p in "${VM_PKGS[@]}"; do [[ " ${add[*]} " == *" $p "* ]] || remove+=("$p"); done
+# virtualbox-guest-utils replaces the -nox variant
+[[ $virt == oracle ]] && remove+=(virtualbox-guest-utils-nox)
+
+missing=(); for p in "${add[@]}"; do installed "$p" || missing+=("$p"); done
+present=(); for p in "${remove[@]}"; do installed "$p" && present+=("$p"); done
+log "would install: ${missing[*]:-nothing}"
+log "would remove:  ${present[*]:-nothing}"
+log "would enable:  ${services[*]:-nothing}"
+(( APPLY )) || exit 0
+
+# ------------------------------------------------------------------ apply
+[[ $EUID -eq 0 ]] || exec sudo "$0" "$@"
+if ((${#present[@]})); then
+    # Try everything at once (packages that depend on each other), then one by one;
+    # anything another package still needs (e.g. Steam needs *some* 32-bit Vulkan driver) is simply kept.
+    if pacman -Rns --noconfirm "${present[@]}" >/dev/null 2>&1; then
+        log "removed ${present[*]}"
+    else
+        for pass in 1 2 3; do       # repeat: removing one package can free the next
+            for p in "${present[@]}"; do
+                installed "$p" && pacman -Rns --noconfirm "$p" >/dev/null 2>&1 && log "removed $p"
+            done
+        done
+        for p in "${present[@]}"; do installed "$p" && log "kept $p (still needed)"; done
+    fi
+fi
+if ((${#missing[@]})); then
+    if online; then
+        pacman -Sy >/dev/null 2>&1
+        pacman -S --needed "${YES[@]}" "${missing[@]}" && log "installed ${missing[*]}"
+    else
+        log "offline: can't install ${missing[*]} now. Run 'Hardware setup' in NightOS Hello once you're online."
+    fi
+fi
+for s in "${services[@]}"; do
+    [[ -e /usr/lib/systemd/system/$s ]] && systemctl enable "$s" >/dev/null 2>&1 && log "enabled $s"
+done
+exit 0

@@ -1,0 +1,38 @@
+#!/bin/bash
+# Ranks Arch and CachyOS download mirrors by real speed from your location and saves the fastest ones.
+#   nightos-rate-mirrors              rank now
+#   nightos-rate-mirrors --firstboot  used by nightos-firstboot.service (runs once, then marks itself done)
+set -uo pipefail
+MARK=/var/lib/nightos/mirrors-ranked
+[[ $EUID -eq 0 ]] || exec sudo "$0" "$@"
+[[ ${1:-} == --firstboot && -e $MARK ]] && exit 0
+
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+ok=0
+rank() {    # <rate-mirrors target> <mirrorlist file>
+    local target=$1 list=$2
+    echo ":: Ranking $target mirrors (takes up to a minute)"
+    if rate-mirrors --allow-root --protocol https --save "$tmp/$target" "$target" >/dev/null 2>&1 &&
+       grep -q '^Server' "$tmp/$target"; then
+        [[ -f $list ]] && cp "$list" "$list.bak"
+        install -m 644 "$tmp/$target" "$list"
+        echo "   saved $(grep -c '^Server' "$list") mirrors to $list"
+        ok=1
+    else
+        echo "   couldn't rank $target mirrors (offline?), keeping the current list"
+        return 1
+    fi
+}
+
+rank arch /etc/pacman.d/mirrorlist
+if rank cachyos /etc/pacman.d/cachyos-mirrorlist; then
+    # The v3 list is the same servers with $arch_v3 in the path
+    v3=/etc/pacman.d/cachyos-v3-mirrorlist
+    if [[ -f $v3 ]] && grep -q '\$arch_v3' "$v3"; then
+        sed 's#/\$arch/#/$arch_v3/#' /etc/pacman.d/cachyos-mirrorlist > "$tmp/v3"
+        grep -q '\$arch_v3' "$tmp/v3" && { cp "$v3" "$v3.bak"; install -m 644 "$tmp/v3" "$v3"; echo "   updated $v3"; }
+    fi
+fi
+
+if (( ok )); then mkdir -p "${MARK%/*}"; touch "$MARK"; fi
+exit 0

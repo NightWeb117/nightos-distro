@@ -1,0 +1,5 @@
+# Linux line endings everywhere: these scripts run on Arch/CachyOS
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.svg text eol=lf
+*.png binary

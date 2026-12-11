@@ -1,0 +1,108 @@
+# Packages installed on every NightOS system (live ISO and installed).
+
+# --- base system
+base
+base-devel
+# linux-nightos = CachyOS's BORE kernel recipe built by build-kernel.sh (Clang ThinLTO, -O3).
+# clang/llvm/lld are needed so DKMS (NVIDIA) can build modules for a Clang-built kernel.
+linux-nightos
+linux-nightos-headers
+clang
+llvm
+lld
+linux-firmware
+amd-ucode
+intel-ucode
+btrfs-progs
+dosfstools
+e2fsprogs
+ntfs-3g
+exfatprogs
+sudo
+nano
+vim
+git
+man-db
+pacman-contrib
+zram-generator
+power-profiles-daemon
+scx-scheds
+fastfetch
+htop
+flatpak
+efibootmgr
+pciutils
+
+# --- CachyOS extras (from the [cachyos] repo)
+cachyos-keyring
+cachyos-mirrorlist
+cachyos-v3-mirrorlist
+ananicy-cpp
+cachyos-ananicy-rules
+rate-mirrors
+
+# --- boot loader + snapshots (limine-mkinitcpio-hook / limine-snapper-sync / snap-pac are installed by the installer)
+limine
+snapper
+btrfs-assistant
+
+# --- NightOS apps (Hello, Kernel Manager)
+pyside6
+
+# --- network / bluetooth
+networkmanager
+bluez
+bluez-utils
+
+# --- graphics (AMD + Intel; NVIDIA lives in nvidia.txt)
+mesa
+lib32-mesa
+vulkan-radeon
+lib32-vulkan-radeon
+vulkan-intel
+lib32-vulkan-intel
+vulkan-icd-loader
+lib32-vulkan-icd-loader
+vulkan-tools
+intel-media-driver
+libva-utils
+
+# --- audio
+pipewire
+pipewire-alsa
+pipewire-pulse
+pipewire-jack
+lib32-pipewire
+lib32-pipewire-jack
+wireplumber
+
+# --- KDE Plasma
+plasma-meta
+sddm
+konsole
+dolphin
+kate
+ark
+spectacle
+gwenview
+kcalc
+partitionmanager
+phonon-qt6-vlc
+firefox
+noto-fonts
+noto-fonts-emoji
+noto-fonts-cjk
+ttf-liberation
+
+# --- gaming
+steam
+lutris
+wine-staging
+winetricks
+proton-cachyos-slr
+protontricks
+gamescope
+gamemode
+lib32-gamemode
+mangohud
+lib32-mangohud

@@ -1,0 +1,46 @@
+#!/bin/bash
+# Switch NightOS to CPU-optimized packages: CachyOS's x86-64-v3 builds (AVX2 CPUs: Intel Haswell 2013+, AMD Zen 2017+).
+# Adds the cachyos-v3 repos above Arch's, then reinstalls every package that has an optimized build.
+#   nightos-optimize          interactive
+#   nightos-optimize --yes    no questions (used by the installer)
+#   nightos-optimize --check  only report whether this CPU supports it / whether it's enabled
+set -euo pipefail
+YES=(); [[ ${1:-} == --yes ]] && YES=(--noconfirm)
+CONF=/etc/pacman.conf
+V3_REPOS=(cachyos-v3 cachyos-core-v3 cachyos-extra-v3)
+
+supported() { grep -q 'x86-64-v3 (supported, searched)' <<<"$(/lib/ld-linux-x86-64.so.2 --help 2>/dev/null)"; }
+enabled()   { grep -q '^\[cachyos-v3\]' "$CONF"; }
+
+if [[ ${1:-} == --check ]]; then
+    supported && echo "cpu: x86-64-v3 supported" || echo "cpu: x86-64-v3 not supported"
+    enabled && echo "repos: optimized repos enabled" || echo "repos: generic"
+    exit 0
+fi
+[[ $EUID -eq 0 ]] || exec sudo "$0" "$@"
+
+if ! supported; then
+    echo "This CPU doesn't support x86-64-v3 (AVX2). NightOS keeps the generic packages, nothing to do."
+    exit 0
+fi
+
+if ! enabled; then
+    echo ":: Adding CachyOS x86-64-v3 repositories"
+    cp "$CONF" "$CONF.before-optimize"
+    block=""
+    for r in "${V3_REPOS[@]}"; do block+="[$r]\nInclude = /etc/pacman.d/cachyos-v3-mirrorlist\n\n"; done
+    # the generic [cachyos] repo moves up too, like on CachyOS
+    sed -i '/^\[cachyos\]$/,/^$/d' "$CONF"
+    block+="[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n\n"
+    sed -i "0,/^\[core\]/s##${block}[core]#" "$CONF"
+    sed -i 's/^Architecture.*/Architecture = x86_64 x86_64_v3/' "$CONF"
+fi
+
+pacman -Syu "${YES[@]}"
+mapfile -t pkgs < <(comm -12 <(pacman -Qqn | sort) <(pacman -Slq "${V3_REPOS[@]}" | sort -u))
+if ((${#pkgs[@]})); then
+    echo ":: Reinstalling ${#pkgs[@]} packages with their x86-64-v3 builds"
+    # pacman picks the first repo that has a package, so these now come from the v3 repos
+    pacman -S "${YES[@]}" "${pkgs[@]}"
+fi
+echo ":: Done. Your system now uses packages optimized for this CPU."

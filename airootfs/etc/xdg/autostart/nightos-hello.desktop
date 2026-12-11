@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=NightOS Hello
+Exec=/usr/local/bin/nightos-hello --autostart
+Icon=/usr/share/pixmaps/nightos.svg
+Terminal=false
+X-KDE-autostart-phase=2

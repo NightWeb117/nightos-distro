@@ -1,0 +1,12 @@
+# Extra packages only on the live ISO (the releng base already has arch-install-scripts, gptfdisk, etc.)
+arch-install-scripts
+gptfdisk
+pciutils
+
+# Graphical installer (built from the AUR into the local [nightos] repo by build-aur.sh)
+calamares
+ckbcomp
+python
+python-yaml
+rsync
+squashfs-tools

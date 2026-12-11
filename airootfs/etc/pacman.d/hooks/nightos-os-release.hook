@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/lib/os-release
+
+[Action]
+Description = Applying NightOS branding...
+When = PostTransaction
+Exec = /usr/local/bin/nightos-branding

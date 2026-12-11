@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""NightOS Kernel Manager: install or remove kernels. Boot entries are added/removed automatically
+(limine-mkinitcpio-hook), and NVIDIA's DKMS driver is rebuilt for each kernel."""
+import os
+import subprocess
+import sys
+
+from PySide6.QtCore import QProcess, QTimer
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+
+KERNELS = [
+    ("linux-nightos", "NightOS kernel: BORE scheduler, Clang ThinLTO, -O3 (default). Updates arrive with new NightOS releases."),
+    ("linux-cachyos-bore", "CachyOS BORE kernel: same recipe as linux-nightos, updated often through CachyOS's repo."),
+    ("linux-cachyos", "CachyOS default kernel (BORE + extra CachyOS patches)."),
+    ("linux-cachyos-lts", "CachyOS long-term-support kernel: older and very stable."),
+    ("linux-zen", "Arch's Zen kernel: tuned for desktop responsiveness."),
+    ("linux-lts", "Arch's long-term-support kernel: the safe fallback if something breaks."),
+    ("linux", "Arch's stock kernel."),
+]
+
+
+def q(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def installed_version(pkg):
+    r = q(["pacman", "-Q", pkg])
+    return r.stdout.split()[1] if r.returncode == 0 else None
+
+
+def running_pkgbase():
+    try:
+        with open(f"/usr/lib/modules/{os.uname().release}/pkgbase") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def repo_version(pkg):
+    r = q(["pacman", "-Si", pkg])
+    for line in r.stdout.splitlines():
+        if line.startswith("Version"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+
+class KernelManager(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("NightOS Kernel Manager")
+        self.setWindowIcon(QIcon("/usr/share/pixmaps/nightos.svg"))
+        self.resize(900, 420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(f"Running kernel: <b>{os.uname().release}</b>. "
+                             "New kernels show up in the boot menu automatically; pick one there when you start the PC."))
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Kernel", "Installed", "Available", "About"])
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SingleSelection)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        lay.addWidget(self.table)
+        row = QHBoxLayout()
+        for text, slot in (("Install", self.install), ("Remove", self.remove), ("Refresh", self.refresh)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.refresh()
+
+    def refresh(self):
+        self.table.setRowCount(0)
+        for name, about in KERNELS:
+            inst, avail = installed_version(name), repo_version(name)
+            if not inst and not avail:
+                continue
+            r = self.table.rowCount()
+            self.table.insertRow(r)
+            for c, val in enumerate((name, inst or "—", avail or "(not in repos)", about)):
+                self.table.setItem(r, c, QTableWidgetItem(val))
+        self.table.resizeColumnsToContents()
+
+    def selected(self):
+        r = self.table.currentRow()
+        if r < 0:
+            QMessageBox.information(self, "Pick a kernel", "Select a kernel in the list first.")
+            return None
+        return self.table.item(r, 0).text()
+
+    def terminal(self, title, cmd):
+        script = f"echo -e '\\e[1;35m:: {title}\\e[0m'; {cmd}; echo; read -rp 'Done. Press Enter to close this window.'"
+        p = QProcess(self)
+        p.finished.connect(lambda *_: self.refresh())
+        p.start("konsole", ["--nofork", "-e", "bash", "-c", script])
+        self._proc = p
+
+    def install(self):
+        k = self.selected()
+        if k:
+            self.terminal(f"Install {k}", f"sudo pacman -Sy --needed {k} {k}-headers")
+
+    def remove(self):
+        k = self.selected()
+        if not k:
+            return
+        if not installed_version(k):
+            return
+        others = [n for n, _ in KERNELS if n != k and installed_version(n)]
+        if not others:
+            QMessageBox.warning(self, "Can't remove", "This is your only kernel. Install another one first.")
+            return
+        if k == running_pkgbase():
+            if QMessageBox.question(self, "Remove running kernel?",
+                                    f"You're running {k} right now. Remove it anyway? (You'll boot {others[0]} next time.)") != QMessageBox.Yes:
+                return
+        self.terminal(f"Remove {k}", f"sudo pacman -Rns {k} {k}-headers")
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setDesktopFileName("nightos-kernel-manager")
+    w = KernelManager()
+    w.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

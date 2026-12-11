@@ -1,0 +1,7 @@
+# NVIDIA driver (Turing / GTX 16xx / RTX and newer). Always on the live ISO; nightos-hwdetect removes it
+# on PCs without an NVIDIA GPU, and swaps in the legacy 580xx driver for older (Maxwell/Pascal/Volta) cards.
+nvidia-open-dkms
+nvidia-utils
+lib32-nvidia-utils
+nvidia-settings
+nvidia-prime
